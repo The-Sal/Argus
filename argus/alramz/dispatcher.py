@@ -7,7 +7,7 @@ TradingView / Hyperliquid / Lighter dispatchers:
 
 - Protocol 1 (P1): request/response for ``subscribe`` / ``unsubscribe`` / ``subscribe_depth`` /
   ``unsubscribe_depth`` / ``subscribe_index`` / ``unsubscribe_index`` / ``get_subscriptions`` /
-  ``ping`` / ``version`` / ``products_version``.
+  ``search_symbols`` / ``iterate_symbols`` / ``ping`` / ``version`` / ``products_version``.
 - Protocol 2 (P2): unsolicited order-book pushes to subscribed clients.
 
 The heavy lifting is shared rather than re-implemented:
@@ -40,6 +40,8 @@ from argus import __version__ as argus_version
 from argus.alramz._signalr import AlRamzSignalR
 from argus.perpetuals.shared._classes import OutboundMessage
 from argus.protocol import transmit_mkt_data_with_protocol_2
+from argus.perpetuals.shared.account import DEFAULT_PAGE_SIZE
+from argus.alramz._catalog import AlRamzCatalog, WEBTRADE_ROOT
 from argus.perpetuals.shared import BaseDispatcher, PrintInterface, errors as ers
 
 
@@ -77,6 +79,7 @@ class AlRamzDispatcher(BaseDispatcher):
         socket_session: str | None = None,
         order_book_depth: int | None = None,
         feed_host: str = "feed.alramz.ae",
+        webtrade_root: str = WEBTRADE_ROOT,
     ):
         routing_table = {
             "products_version": self._handle_products_version,
@@ -87,6 +90,8 @@ class AlRamzDispatcher(BaseDispatcher):
             "subscribe_index": self._handle_subscribe_index,
             "unsubscribe_index": self._handle_unsubscribe_index,
             "get_subscriptions": self._handle_get_subscriptions,
+            "search_symbols": self._handle_search_symbols,
+            "iterate_symbols": self._handle_iterate_symbols,
             "ping": self._handle_ping,
             "version": self._handle_version,
         }
@@ -138,6 +143,26 @@ class AlRamzDispatcher(BaseDispatcher):
                 notify=True,
             )
 
+        # Instrument catalog: the full universe in memory at boot, so search_symbols / iterate_symbols
+        # are network-free lookups (same model as Polymarket's APDB search and Hyperliquid's index).
+        self._webtrade_root = webtrade_root
+        self._catalog = AlRamzCatalog()
+        if session:
+            try:
+                counts = self._catalog.refresh(session, webtrade_root)
+                pi.prt(
+                    f"Instrument catalog loaded: {counts['equities']} equities + "
+                    f"{counts['indices']} indices (live from {webtrade_root})"
+                )
+            except Exception as e:
+                if self._catalog.load_from_disk():
+                    pi.prt(f"Catalog refresh failed ({e}); serving the disk cache ({len(self._catalog)} instruments)")
+                else:
+                    pi.prt(f"Catalog refresh failed ({e}) and no disk cache exists; search_symbols / iterate_symbols return empty")
+        elif not self._catalog.load_from_disk():
+            pi.prt("No instrument catalog available (unauthenticated, no disk cache); "
+                   "search_symbols / iterate_symbols return empty until a session is minted")
+
     # ------------------------------------------------------------------ upstream
     def _start_market_data(self, socket_session: str) -> None:
         """(Re)create and start the shared upstream connection, replaying the current roster."""
@@ -168,6 +193,11 @@ class AlRamzDispatcher(BaseDispatcher):
             return None
         os.environ["ALRAMZ_SOCKET_SESSION"] = session
         self._start_market_data(session)
+        try:
+            counts = self._catalog.refresh(session, self._webtrade_root)
+            pi.prt(f"Instrument catalog refreshed: {counts['equities']} equities + {counts['indices']} indices")
+        except Exception as e:
+            pi.prt(f"Catalog refresh failed after re-auth ({e}); keeping the previous snapshot")
         return session
 
     def _upstream_subscribe(self, symbol: str, mode: str) -> None:
@@ -460,6 +490,44 @@ class AlRamzDispatcher(BaseDispatcher):
     def _handle_version(self, args: ArgsObject) -> dict:
         return {"argus": argus_version, "alramz_dispatcher": __version__}
 
+    def _handle_search_symbols(self, args: ArgsObject) -> dict:
+        """
+        Fuzzy-search the instrument universe (equities + indices), mirroring Polymarket's
+        `search_markets` / Hyperliquid's `search_perpetuals`. Runs against the in-memory catalog
+        loaded at boot, so it is a cheap, network-free lookup that works even while the feed is
+        offline.
+
+        Results are full instrument rows (same shape as `iterate_symbols`), NOT bare symbols: the
+        hub symbol is an opaque `EXCHANGE,ISIN` pair (e.g. "ADSM,AEC01137C226"), so the ticker and
+        name must travel with it for a client to verify a hit.
+        :param args: Expects arguments:
+            'keyword': str (required) -- ticker or name fragment to search for.
+            'limit': int (default: 10)
+        :return: {'symbols': [{symbol, ticker, exchange, isin, type, name, short_name, name_ar,
+            currency, islamic}, ...]}, best match first. Pass a row's ``symbol`` to `subscribe`.
+        """
+        keyword = args.args.get('keyword')
+        if keyword is None:
+            raise ers.MissingArgumentError("Missing argument: 'keyword'")
+        limit = int(args.args.get('limit', 10))
+        return {'symbols': [i.to_dict() for i in self._catalog.search(keyword, limit)]}
+
+    def _handle_iterate_symbols(self, args: ArgsObject) -> dict:
+        """
+        Paginated walk of the full instrument universe, straight from memory. The catalog is too
+        large for one P1 response (~9.9 KB compressed ceiling), so clients page through it with
+        offset/limit until an empty page marks the end.
+        :param args: Expects arguments:
+            'offset': int (default: 0)
+            'limit': int (default: DEFAULT_PAGE_SIZE)
+        :return: {'symbols': [{symbol, ticker, exchange, isin, type, name, short_name, name_ar,
+            currency, islamic}, ...]}
+        """
+        offset = int(args.args.get('offset', 0))
+        limit = int(args.args.get('limit', DEFAULT_PAGE_SIZE))
+        page = self._catalog.page(offset, limit)
+        return {'symbols': [i.to_dict() for i in page]}
+
     def _handle_products_version(self, args: ArgsObject) -> dict:
         return {
             "argus": argus_version,
@@ -467,6 +535,11 @@ class AlRamzDispatcher(BaseDispatcher):
             "order_book_depth": self._orderbook_depth,
             "authenticated": self.market_data is not None,
             "connected": bool(self.market_data and self.market_data.connected),
+            "catalog": {
+                "instruments": len(self._catalog),
+                "source": self._catalog.source,
+                "fetched_at": self._catalog.fetched_at,
+            },
         }
 
 

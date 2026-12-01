@@ -18,8 +18,8 @@ Usage
 Credentials are read through the shared secure env loader (`load_dotenv()`), so they may live in a
 plaintext `.env` **or** in an encrypted `.env.enc.se` decrypted just-in-time by SDist:
 
-    ALRAMZ_USERNAME=...   # or ALRAMZ_USER / USERNAME
-    ALRAMZ_PASSWORD=...   # or ALRAMZ_PASS / PASSWORD
+    ALRAMZ_USERNAME=...   # or ALRAMZ_USER 
+    ALRAMZ_PASSWORD=...   # or ALRAMZ_PASS 
 
     python -m argus.alramz.set_auth   # opens Chromium, completes login (OTP manually if asked),
                                       # then persists ALRAMZ_SOCKET_SESSION: back into .env.enc.se
@@ -38,7 +38,6 @@ from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.support import expected_conditions as EC
 from argus._argus_utils import load_dotenv, SECURE_ENV_VAR_LOADER
 
 
@@ -130,13 +129,13 @@ def get_socket_session(wait_seconds: int = 240) -> str | None:
     """
     Open Chromium, log in to ``webtrade.alramz.ae`` and return the ``SocketSession`` token.
 
-    Credentials come from ``ALRAMZ_USERNAME``/``ALRAMZ_PASSWORD`` (falling back to
-    ``USERNAME``/``PASSWORD``). The browser is deliberately non-headless so you can solve an OTP,
+    Credentials come from ``ALRAMZ_USERNAME``/``ALRAMZ_PASSWORD`` 
+    The browser is deliberately non-headless so you can solve an OTP,
     consent or CAPTCHA challenge by hand; we poll until login completes or `wait_seconds` elapses.
     """
     load_dotenv()  # secure-aware: decrypts .env.enc.se just-in-time when SDist is present
-    username = os.environ.get("ALRAMZ_USERNAME") or os.environ.get("ALRAMZ_USER") or os.environ.get("USERNAME")
-    password = os.environ.get("ALRAMZ_PASSWORD") or os.environ.get("ALRAMZ_PASS") or os.environ.get("PASSWORD")
+    username = os.environ.get("ALRAMZ_USERNAME") 
+    password = os.environ.get("ALRAMZ_PASSWORD") 
     if not username:
         username = input("Al Ramz username: ").strip()
     if not password:
