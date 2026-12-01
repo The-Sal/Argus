@@ -4,7 +4,8 @@ A TCP dispatcher that streams **Al Ramz** (`feed.alramz.ae`) market data to mult
 same style as the TradingView / Hyperliquid / Lighter dispatchers.
 
 - **Protocol 1 (P1)** — request/response over JSON, for `subscribe` / `unsubscribe` /
-  `subscribe_depth` / `subscribe_index` / `get_subscriptions` / `ping` / `version`.
+  `subscribe_depth` / `subscribe_index` / `get_subscriptions` / `search_symbols` /
+  `iterate_symbols` / `ping` / `version`.
 - **Protocol 2 (P2)** — unsolicited binary order-book pushes to subscribed clients.
 
 `AlRamzDispatcher` (`argus/alramz/dispatcher.py`) subclasses
@@ -141,12 +142,70 @@ Mirror the three subscribe actions and return `{ "unsubscribed": [...], "failed"
   "error": null, "compressed": false, "correlation_id": "<uuid>" }
 ```
 
+#### `search_symbols`
+
+Fuzzy-search the instrument catalog (equities + indices) by ticker or name fragment. The catalog is
+loaded **into memory at boot** (see [Instrument catalog](#instrument-catalog)), so this is a cheap,
+network-free lookup that works even while the upstream feed is offline — the same model as
+Polymarket's `search_markets` and Hyperliquid's `search_perpetuals`: a case-insensitive
+difflib `SequenceMatcher` ratio over each instrument's ticker and English names, best match first.
+
+- request `data`: `{ "keyword": "du", "limit": 10 }` (`keyword` required; `limit` default 10).
+- response `data`: `{ "symbols": [ { "symbol", "ticker", "exchange", "isin", "type", "name",
+  "short_name", "name_ar", "currency", "islamic" }, ... ] }`, best match first.
+
+Results are **full instrument rows**, the same shape as `iterate_symbols` — not bare symbols. The
+hub symbol is an opaque `EXCHANGE,ISIN` pair (e.g. `"ADSM,AEC01137C226"`), so the ticker and name
+travel with it; pass a row's `symbol` to `subscribe`.
+
+```json
+{ "action": "search_symbols", "data": { "keyword": "CHADX15", "limit": 3 }, "correlation_id": "<uuid>" }
+```
+
+```json
+{ "action": "response", "data": { "symbols": [ { "symbol": "ADSM,AEC01137C226", "ticker": "CHADX15",
+  "exchange": "ADSM", "type": "EQUITY", "name": "LUNATE FTSE ADX 15 ETF", "currency": "AED", ... } ] },
+  "error": null, "compressed": false, "correlation_id": "<uuid>" }
+```
+
+#### `iterate_symbols`
+
+Paginated walk of the full instrument catalog, straight from memory. The universe (~2,700 rows) is
+too large for one P1 response (the ~9.9 KB compressed ceiling), so clients page with `offset` /
+`limit` until an empty page marks the end.
+
+- request `data`: `{ "offset": 0, "limit": 25 }` (both optional; `limit` default 25).
+- response `data`: `{ "symbols": [ { "symbol", "ticker", "exchange", "isin", "type",
+  "name", "short_name", "name_ar", "currency", "islamic" }, ... ] }`
+
+```json
+{ "action": "iterate_symbols", "data": { "offset": 0, "limit": 25 }, "correlation_id": "<uuid>" }
+```
+
 #### `ping` / `version` / `products_version`
 
 - `ping` → `"pong"`.
 - `version` → `{ "argus": "<version>", "alramz_dispatcher": [1, 0, 0, 0] }`.
 - `products_version` → `{ "argus": ..., "alramz_dispatcher": ..., "order_book_depth": 10,
-  "authenticated": true, "connected": true }`.
+  "authenticated": true, "connected": true, "catalog": { "instruments": 2689, "source": "live",
+  "fetched_at": "2026-11-30T...Z" } }` — `catalog.source` is `live`, `disk-cache` or `none`.
+
+### Instrument catalog
+
+The universe served by `search_symbols` / `iterate_symbols` comes from two plain REST endpoints on
+`webtrade.alramz.ae` (the same host that serves the web app), authenticated with the **same
+`SocketSession` token** as the feed — an empty-body POST must carry `Content-Length: 0` or the
+Oracle LB answers HTTP 411:
+
+| Endpoint | Payload |
+|---|---|
+| `POST /Base/GetSearchScripts?SocketSession=<token>` | The full equity master (~2,682 rows, ~2 MB): ISIN, exchange, ticker, EN/AR names, currency, Islamic flag, fundamentals. No parameters — the web app's "search" is client-side filtering of this list. |
+| `POST /Base/UserIndexModelData?SocketSession=<token>` | The index universe (`ExchangeList`: DFMGI, ADI, TASI, ^BHBX.BI, ^MSX30.MSX, I:NDX, I:SP500) plus per-user/ETF lists. |
+
+At boot the dispatcher fetches both into memory (and on every `refresh_auth`), and persists a disk
+cache at `~/.argus/alramz_catalog.json`. Booting without a session — or with an unreachable webtrade
+host — falls back to that cache, so discovery keeps working offline. `ARGUS_CACHES_DISABLED=1`
+suppresses cache writes (see `argus.cache_sys`). Catalog code lives in `argus/alramz/_catalog.py`.
 
 ### Errors
 
@@ -309,6 +368,7 @@ only changed keys → merged by key.
 | `argus/alramz/dispatcher.py` | `AlRamzDispatcher` — P1 surface, per-mode refcounting, P2 fan-out |
 | `argus/alramz/_signalr.py` | `AlRamzSignalR` — SignalR 2.1 client (negotiate → connect → `/start` → replay) |
 | `argus/alramz/_classes.py` | wire decoders (`SymbolQuote`, `IndexQuote`, `DepthBook`) + `AlRamzP2ConvertClass` |
+| `argus/alramz/_catalog.py` | `AlRamzCatalog` — in-memory instrument universe (boot load, disk cache, search/page) |
 | `argus/alramz/set_auth.py` | IB-style Chromium login → `ALRAMZ_SOCKET_SESSION` (secure-env aware) |
 | `argus/alramz/__init__.py` | exports |
 | `runtime.py` | `alramz` target |
