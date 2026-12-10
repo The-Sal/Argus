@@ -25,6 +25,7 @@ from utils3 import runAsThread
 from argus.perpetuals.lighter import wss
 from argus._argus_utils import ArgsObject
 from argus import __version__ as argus_version
+from argus.satellite_sys import ArgusCryptoStack
 from argus.perpetuals.lighter import _errors as _ers
 from argus.perpetuals.shared import account as _acct
 from argus.perpetuals.lighter import _classes as _cls
@@ -156,6 +157,7 @@ class LighterDispatcher(TradingHandlersMixin, BaseDispatcher):
         self.exchange = None
         if rest_client.account_index is not None and api_key_index and api_key_private_key:
             try:
+                ArgusCryptoStack().ensure()  # the native signer the exchange client needs
                 self.exchange = LighterExchange(
                     account_index=rest_client.account_index,
                     api_key_index=int(api_key_index),

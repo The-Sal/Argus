@@ -215,9 +215,10 @@ Argus consists of several specialized modules, each providing access to differen
   - Works with command `python3 -m argus.wireproxy`
   - Automatically works with regular Wireguard Configs
   - Downloading/installing WireProxy binary is handled automatically
-- **Satellite Systems (`argus.satellite_sys`)** - Install and manage sidecar processes
+- **Satellite Systems (`argus.satellite_sys`)** - Install and manage sidecar processes and native libraries
   - `WpDaemon` - WireProxy process manager (drop-in replacement for the internal `WireProxyServer`)
   - `APDB` - Argus Polymarket Database, a hard dependency of the Polymarket dispatcher
+  - `ACS` - [Argus Crypto Stack](https://github.com/The-Sal/argus-crypto-stack), the Rust library that signs Hyperliquid and Lighter actions. A version- and checksum-pinned download, not a process (`start`/`stop` do nothing, `status` reports whether it is installed)
   - Managed with `python3 -m argus.satellite_sys <system> <install|update|start|stop|status>`
 - **[Environment Variables & Secure Env](docs/system/ENVIRONMENT_VARIABLES.md)** - Configuration toggles and `SecureEnvLoader`
   - `.env.enc.se` is decrypted just-in-time via [SDist](https://github.com/the-sal/SDist) (macOS only) and the macOS Secure Enclave (see [Encrypted `.env`](#encrypted-env-macos-secure-enclave))
@@ -231,20 +232,21 @@ All CLIs are run from the repository root with `uv run` (or `python3`).
 |------|---------|---------|
 | **runtime** | `runtime.py <dispatcher>` | Launch a dispatcher server (see [Running a Dispatcher](#running-a-dispatcher)) |
 | **cache** | `-m argus.cache_utils` | Interactive inspector for the shared caches: inspect, check state, restore from backup, delete a domain, generate a transparent cache, toggle capital/polymarket cache file |
-| **satellite** | `-m argus.satellite_sys <system> <action>` | Manage sidecars. Systems: `WpDaemon`, `APDB`. Actions: `install`, `update`, `start`, `stop`, `status` |
+| **satellite** | `-m argus.satellite_sys <system> <action>` | Manage sidecars. Systems: `WpDaemon`, `APDB`, `ACS`. Actions: `install`, `update`, `start`, `stop`, `status` |
 | **wireproxy** | `-m argus.wireproxy [flags]` | Manage WireGuard configs and the WireProxy server (interactive with no flags) |
 
 ```bash
 uv run python3 -m argus.cache_utils                     # cache inspector
 uv run python3 -m argus.satellite_sys APDB install      # install the Polymarket DB sidecar
 uv run python3 -m argus.satellite_sys APDB status       # prints "Running: True/False"
+uv run python3 -m argus.satellite_sys ACS install       # install the pinned signing library
 uv run python3 -m argus.wireproxy --list-confs          # list WireGuard configs
 uv run python3 -m argus.wireproxy --add-conf <path>     # also: --bulk-import <dir>, --remove-conf <name>
 uv run python3 -m argus.wireproxy --start-server <conf> # also: --stop-server, --server-status
 uv run python3 -m argus.wireproxy --brute-polymarket    # test every VPN against Polymarket's geoblock endpoint
 ```
 
-_You do not need to install APDB manually, it is automatically installed when you run the Polymarket dispatcher. This applies to all mandatory sidecars._
+_You do not need to install APDB manually, it is automatically installed when you run the Polymarket dispatcher. This applies to all mandatory sidecars, including ACS for the Hyperliquid and Lighter dispatchers. Scripts that use the exchange clients directly (without a dispatcher) need `ACS install` run once._
 
 ## Getting Started
 

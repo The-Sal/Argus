@@ -98,6 +98,8 @@ def bootstrap():
     print(f'Python implementation: {implementation}')
     print(f'Free threading supported: {supports_free_threading}')
     print(f'Free threading active: {free_threading_active}')
+
+    SECS = 1
     
     if supports_free_threading:
         # check if the set PYTHON_GIL=0 if not that means when the module imports ckzg the GIL will be re-enabled
@@ -107,8 +109,8 @@ def bootstrap():
             print(
                 f"Warning: You are running Python {version} which supports free threading, you have no explicitly set PYTHON_GIL=0/1, "
                 f"re-executing with PYTHON_GIL=0 to force GIL disabled for better performance.")
-            print("Restarting in 3 seconds...")
-            for _ in range(3, 0, -1):
+            print(f"Restarting in {SECS} seconds...")
+            for _ in range(SECS, 0, -1):
                 print(f"\r{_}...", end="")
                 time.sleep(1)
             print("")
@@ -164,6 +166,10 @@ def main(argv=None):
         if not secure_load_dotenv():
             print("Warning: .env was not loaded")
         bootstrap()
+        # Management server; a no-op unless PROD_HOST_MAPPING_<target> and PROD_PORT_MAPPING_<target> are set.
+        # Started first so it is reachable even while the dispatcher is still initialising.
+        from argus.production import ProductionUtils
+        ProductionUtils(args.target).run()
 
     if args.target == 'ib.forecast':
         from argus.ib.forecast import FXCDispatcher

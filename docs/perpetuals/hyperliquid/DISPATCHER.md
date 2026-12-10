@@ -481,7 +481,9 @@ optional (default: keep the current mode). Isolated-only assets cannot be set to
 
 ### Signing (handled by the dispatcher)
 
-Every action is EIP-712 signed with the wallet key under Hyperliquid's L1 ("phantom agent") scheme:
+Every action is EIP-712 signed with the wallet key under Hyperliquid's L1 ("phantom agent") scheme. Python
+msgpack-packs the action; hashing and signing run natively in the **Argus Crypto Stack** (ACS), which the
+dispatcher installs on startup if it is missing (`python3 -m argus.satellite_sys ACS install` does it by hand):
 
 1. The action dict is `msgpack`-packed in its own key order, followed by an 8-byte big-endian nonce and a vault
    tag (`0x00` when no vault), then keccak-256 hashed.

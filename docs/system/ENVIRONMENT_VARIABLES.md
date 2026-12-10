@@ -318,7 +318,7 @@ This document lists all environment variables used throughout the Argus project 
 - **Purpose**: The API key private key used to sign leverage updates, orders and cancels
 - **Required**: No (trading actions answer with `AccountNotConfiguredError` without it; everything else works)
 - **Used in**: `perpetuals/lighter/__init__.py`, `tests/lighter_token_refresh_probe.py`
-- **Behavior**: Handed to the vendored native signer via `ctypes` (`CreateClient`); signing is entirely local. This is not the L1 wallet key. A `0x` prefix is accepted and stripped. Never logged.
+- **Behavior**: Handed to the Argus Crypto Stack signer via `ctypes` (`CreateClient`); signing is entirely local. This is not the L1 wallet key. A `0x` prefix is accepted and stripped. Never logged.
 
 ### `LIGHTER_BLOCK_ORDER_EXECUTION`
 - **Purpose**: Kill switch: refuse order placement and leverage changes
@@ -632,3 +632,16 @@ Argus supports **just-in-time encrypted environment loading** through [SDist](ht
 - Decryption requires **macOS with a Secure Enclave** (Darwin). On other platforms, or if `sdist` is not installed, the loader prints a warning and falls back to loading a plaintext `.env` (which must be present in that case)
 - Encrypt an existing `.env` with `sdist -c -p n -f encrypt-se -a .env .env.enc.se ?`, then delete the plaintext. The `.run/Encrypt Env.run.xml` and `.run/Decrypt Env.run.xml` IDE run configurations wrap these commands
 - `ib/set_auth.py` refuses to run while the loader is active (`UnavailableInSecurityContext`) because it would persist the IBKR cookie into a plaintext `.env`. In contrast, `alramz/set_auth.py` supports the loader: it reads `ALRAMZ_USERNAME`/`ALRAMZ_PASSWORD` from it and writes the minted `ALRAMZ_SOCKET_SESSION` back into `.env.enc.se` (never leaving a plaintext `.env` behind)
+## ProductionUtils
+
+### `PROD_HOST_MAPPING_<DISPATCHER_ID>` / `PROD_PORT_MAPPING_<DISPATCHER_ID>`
+- **Purpose**: Bind address of the ProductionUtils server for one dispatcher id (e.g. `PROD_PORT_MAPPING_ib.core=9990`)
+- **Default**: none; ProductionUtils stays disabled unless both are set
+- **Case**: the names are case-insensitive, so `PROD_PORT_MAPPING_HYPERLIQUID` works for `hyperliquid`
+- **Startup**: automatic. `python runtime.py <dispatcher_id>` starts it in the background when both are set. It stays disabled (the dispatcher still runs) with an encrypted `.env` or if the port cannot be bound.
+- **Required**: Only to use ProductionUtils
+- **Used in**: `argus/production/__init__.py`, `tests/production_cli.py`
+- **Keys**: 32 random bytes, mode `600`, at `~/.argus/pky/<dispatcher_id>/<key_name>` or `~/.argus/pky/root/<key_name>`. `update` and `restart` require a root key; `version` works with either.
+- **Dispatcher binding**: requests are encrypted for one dispatcher id (GCM AAD `action:<id>` / `data:<id>`), so `--dispatcher-id` must match the server exactly, or it answers `UNAUTHENTICATED`.
+- **Replay protection**: used nonces are shared through `~/.argus/prod_nonces`, so instances must run with the same `HOME` to protect each other. It does not cover instances on different machines.
+- **Client**: `python tests/production_cli.py --dispatcher-id <id> --key-name <key_name> --port <port>` (add `--test` for the security gauntlet)

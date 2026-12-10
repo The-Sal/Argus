@@ -10,7 +10,7 @@ setting per-market leverage. Order modification is deliberately not part of this
 Protocol
 --------
 Unlike Hyperliquid, Lighter does NOT EIP-712-sign in Python. The action is signed by the
-vendored native signer (`_signer.py`, loaded with `ctypes`), which returns the transaction
+Argus Crypto Stack's native signer (bound in `_signer.py` with `ctypes`), which returns the transaction
 type plus a JSON `tx_info` body. That body is then POSTed as a form field:
 
     POST <base>/api/v1/sendTx       form: tx_type=<int>, tx_info=<json string>

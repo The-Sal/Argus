@@ -1,8 +1,8 @@
 """
-Tests for the vendored native signer wrapper (argus/perpetuals/lighter/_signer.py).
+Tests for the native signer wrapper (argus/perpetuals/lighter/_signer.py).
 
-These load the bundled shared library and sign LOCALLY -- no network, no orders submitted.
-They skip on a platform/architecture with no vendored binary. The ABI is exercised end-to-end
+These load the installed Argus Crypto Stack library and sign LOCALLY -- no network, no orders submitted.
+They skip when ACS is not installed (`python3 -m argus.satellite_sys ACS install`). The ABI is exercised end-to-end
 (GenerateAPIKey -> CreateClient -> SignCreateOrder / SignCancelOrder / SignUpdateLeverage ->
 CreateAuthToken) so a binary/wrapper mismatch fails here rather than at the first live order.
 """

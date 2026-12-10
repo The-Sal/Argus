@@ -9,6 +9,7 @@ from utils3 import runAsThread
 from argus.perpetuals.hyper import wss
 from argus._argus_utils import ArgsObject
 from argus import __version__ as argus_version
+from argus.satellite_sys import ArgusCryptoStack
 from argus.perpetuals.hyper import _errors as _ers
 from typing import Any, Dict, List, Optional, Tuple
 from argus.perpetuals.hyper import _classes as _cls
@@ -147,6 +148,7 @@ class HyperLiquidDispatcher(TradingHandlersMixin, BaseDispatcher):
             private_key = os.environ["HYPERLIQUID_PRIVATE_KEY"]
 
         rest_client = HyperLiquidRest(wallet_address, private_key)
+        ArgusCryptoStack().ensure()  # the native signer the exchange client needs
         exchange_client = HyperLiquidExchange(wallet_address, private_key)
         super().__init__(
             host=host,
