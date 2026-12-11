@@ -1,11 +1,11 @@
 """
-Minimal `ctypes` wrapper around Lighter's native signer library.
+Minimal `ctypes` wrapper around the Lighter signer in the Argus Crypto Stack (ACS).
 
-This vendors the Apache-2.0 signer shared library (under `signers/`) and exposes just the
-calls Argus needs, instead of depending on `lighter-sdk`. The SDK is a thin `ctypes` wrapper
-over this same library plus an async OpenAPI client; it also pins `urllib3<2.1.0` (Argus runs
-`urllib3==2.7.0`) and pulls in `aiohttp`, neither of which we want for a synchronous
-dispatcher.
+ACS is a Rust drop-in for Lighter's Go signer library: same exported symbols and struct layouts.
+It is installed by `argus.satellite_sys.ArgusCryptoStack` and loaded through
+`argus.perpetuals.shared.acs`. We bind just the calls Argus needs instead of depending on
+`lighter-sdk`, which also pins `urllib3<2.1.0` (Argus runs `urllib3==2.7.0`) and pulls in
+`aiohttp`, neither of which we want for a synchronous dispatcher.
 
 The library is stateful: `create_client` registers an API key for an `(api_key_index,
 account_index)` pair, and the `sign_*` functions then use that registration. All signing is
@@ -26,12 +26,11 @@ ABI notes (mirrored from `lighter/signer_client.py` @ `lighter-sdk==1.1.6`):
     28-day default); IOC uses `0`. `0` on a GTT order is rejected by the signer.
   - Chain id: 304 mainnet, 300 testnet (the SDK derives it from the base URL).
 """
-import os
 import time
 import ctypes
-import platform
 import threading
 from typing import Optional, Tuple
+from argus.perpetuals.shared import acs
 from argus.perpetuals.lighter import _errors as _ers
 
 
@@ -60,29 +59,7 @@ class _SignedTxResponse(ctypes.Structure):
     ]
 
 
-# --- platform loader ---------------------------------------------------------
-
-_SIGNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'signers')
-
-#: (system, normalized arch) -> bundled library file name. Windows is deliberately not
-#: vendored (the signer dll is Windows-only
-#: and the deployment targets are macOS/Linux).
-_LIBRARIES = {
-    ('darwin', 'arm64'): 'lighter-signer-darwin-arm64.dylib',
-    ('darwin', 'amd64'): 'lighter-signer-darwin-amd64.dylib',
-    ('linux', 'amd64'): 'lighter-signer-linux-amd64.so',
-    ('linux', 'arm64'): 'lighter-signer-linux-arm64.so',
-}
-
-
-def _normalized_arch(machine: str) -> str:
-    machine = (machine or '').lower()
-    if machine in ('amd64', 'x86_64', 'x64'):
-        return 'amd64'
-    if machine in ('arm64', 'aarch64'):
-        return 'arm64'
-    return machine
-
+# --- loader ------------------------------------------------------------------
 
 _signer = None
 _signer_lock = threading.Lock()
@@ -101,19 +78,7 @@ def get_signer():
 
 
 def _load_signer():
-    system = platform.system().lower()
-    arch = _normalized_arch(platform.machine())
-    filename = _LIBRARIES.get((system, arch))
-    if filename is None:
-        raise RuntimeError(
-            f"Lighter's native signer is not bundled for {platform.system()}/{platform.machine()}. "
-            f"Supported: macOS (arm64/x86_64) and Linux (x86_64/arm64)."
-        )
-    path = os.path.join(_SIGNER_DIR, filename)
-    if not os.path.exists(path):
-        raise RuntimeError(f"Lighter signer library is missing: {path}")
-
-    signer = ctypes.CDLL(path)
+    signer = acs.load_library()
 
     signer.GenerateAPIKey.argtypes = []
     signer.GenerateAPIKey.restype = _ApiKeyResponse

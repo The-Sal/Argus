@@ -40,6 +40,9 @@ Because the server recomputes step 1 from the JSON it receives, the dict we pack
 the dict we send -- key order is part of the signature. All action builders below insert
 keys in one fixed order for exactly that reason.
 
+Both steps run natively in the Argus Crypto Stack (see `_signer`); only the msgpack packing
+happens in Python.
+
 Asset ids
 ---------
 The wire's ``a`` / ``asset`` fields take a *global* asset id: default-dex coins are their
@@ -63,11 +66,9 @@ import time
 import msgpack
 import threading
 from decimal import Decimal
-from eth_utils import keccak
-from eth_account import Account
 from utils3.networking import Session
+from argus.perpetuals.hyper import _signer
 from typing import Any, Dict, List, Optional
-from eth_account.messages import encode_typed_data
 from argus.perpetuals.hyper import _errors as _ers
 from argus.perpetuals.hyper import _classes as _cls
 from argus.perpetuals.shared import errors as _shared_ers
@@ -76,7 +77,8 @@ from argus.perpetuals.shared import errors as _shared_ers
 
 MAINNET_API_URL = "https://api.hyperliquid.xyz"
 
-#: EIP-712 domain for L1 (exchange) actions.
+#: EIP-712 domain for L1 (exchange) actions. Signing happens in ACS, which has these built in; they are
+#: kept here so `_demo` and the tests can verify its signatures independently.
 _L1_DOMAIN = {
     "name": "Exchange",
     "version": "1",
@@ -206,9 +208,13 @@ class HyperLiquidExchange:
         meta_ttl_s: float = 60.0,
     ):
         self.wallet_address = wallet_address
-        self.account = Account.from_key(private_key)
+        self._private_key = private_key.strip()
+        if self._private_key[:2] in ("0x", "0X"):
+            self._private_key = self._private_key[2:]
         self.base_url = base_url.rstrip("/")
         self.is_mainnet = self.base_url == MAINNET_API_URL
+        # Sign a throwaway payload so a malformed key (or a missing ACS install) fails here, not on the first order.
+        _signer.sign_action(self._private_key, b"", 0, self.is_mainnet)
         self.session = Session()
         self.session.headers = {"Content-Type": "application/json"}
         self._meta_ttl_s = meta_ttl_s
@@ -321,38 +327,16 @@ class HyperLiquidExchange:
         # use_bin_type is pinned (not left to the library default) because the bytes are signed:
         # pre-1.0 msgpack encodes str >= 32 bytes as raw16 where 1.x uses str8, which silently
         # changes the hash for any action carrying a cloid and the venue rejects the signature.
-        data = msgpack.packb(action, use_bin_type=True)
-        data += nonce.to_bytes(8, "big")
-        if vault_address is None:
-            data += b"\x00"
-        else:
-            hex_part = vault_address[2:] if vault_address.startswith("0x") else vault_address
-            data += b"\x01" + bytes.fromhex(hex_part)
-        if expires_after is not None:
-            data += b"\x00" + expires_after.to_bytes(8, "big")
-        return keccak(data)
+        packed = msgpack.packb(action, use_bin_type=True)
+        return _signer.action_hash(packed, nonce, vault_address, expires_after)
 
     def sign_action(self, action: dict, nonce: int) -> Dict[str, Any]:
         """
         Steps 1-2: hash the action and EIP-712-sign the resulting phantom-agent struct.
         Returns {"r", "s", "v"} in the hex/int shape the exchange endpoint expects.
         """
-        h = self.action_hash(action, nonce)
-        payload = {
-            "domain": _L1_DOMAIN,
-            "types": _L1_TYPES,
-            "primaryType": "Agent",
-            "message": {"source": "a" if self.is_mainnet else "b", "connectionId": h},
-        }
-        structured = encode_typed_data(full_message=payload)
-        signed = self.account.sign_message(structured)
-        # Fixed-width 32-byte hex: eth_utils.to_hex(int) drops leading zero bytes (r < 2**248
-        # is ~1/256 per signature), and the venue expects a 32-byte r/s.
-        return {
-            "r": "0x" + format(signed["r"], "064x"),
-            "s": "0x" + format(signed["s"], "064x"),
-            "v": signed["v"],
-        }
+        packed = msgpack.packb(action, use_bin_type=True)  # see `action_hash` for why use_bin_type is pinned
+        return _signer.sign_action(self._private_key, packed, nonce, self.is_mainnet)
 
     def _post_action(self, action: dict) -> Any:
         """Sign `action` with a fresh ms nonce, POST it, and unwrap the ok/err envelope."""
@@ -552,7 +536,8 @@ def _demo() -> None:
     """Manual smoke check: python -m argus.perpetuals.hyper.exchange (READ-ONLY -- signs a
     throwaway action and verifies it recovers to the configured wallet; submits nothing)."""
     import os
-
+    from eth_account import Account
+    from eth_account.messages import encode_typed_data
     from argus._argus_utils import load_dotenv
 
     load_dotenv()

@@ -8,6 +8,7 @@ msgpack>=1.1
 numpy==2.5.4
 pandas==3.0.5
 py-clob-client-v2==1.2.0
+pycryptodome>=3.20
 python-dotenv==1.2.4
 python-socks==3.1.1
 requests==2.34.2

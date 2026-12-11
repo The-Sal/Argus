@@ -3,13 +3,17 @@ Satellite Systems – This module is responsible for installing and managing all
 As of August 2026 there are the following subsystems:
 – WpDaemon: C++ re-write of WireProxyServer to cut RAM by ~96%
 – APDB: Rust write of a custom database for the Polymarket Dispatcher to cut RAM in the dispatcher ~80%
+– ACS: Argus Crypto Stack, the Rust shared library that signs Lighter and Hyperliquid actions
 """
 import os
 import sys
 import glob
 import json
 import time
+import shutil
 import socket
+import hashlib
+import logging
 import platform
 import traceback
 import subprocess
@@ -19,7 +23,18 @@ from utils3 import Container, networking
 
 _addrs_and_hashes = {
     'WpDaemon': 'https://github.com/The-Sal/WpDaemon/releases/download/v1.0.2/builds.zip', 
-    'APDB': 'https://github.com/The-Sal/argus-polymarket-db/releases/download/v2.2.0'
+    'APDB': 'https://github.com/The-Sal/argus-polymarket-db/releases/download/v2.2.0',
+    'ACS': 'https://github.com/The-Sal/argus-crypto-stack/releases/download/v1.0.0'
+}
+
+# sha256 of every ACS release asset, by target triple. This code signs orders with private keys, so a download
+# that does not match is never installed. Update these together with the version in `_addrs_and_hashes['ACS']`.
+_acs_sha256 = {
+    'aarch64-apple-darwin': '74a251aea54074b11b57fa3cda756389f5c734d7e22744daeca4a9c9b4767ebd',
+    'x86_64-apple-darwin': '462f8a5eaf402278b7b2fec8162cfebdd599564925b30ad21e6abb6df2a906cb',
+    'x86_64-unknown-linux-gnu': 'b799f3b6937f13fdd8d84b1e517e51f187eb4223779298489e398244587ec926',
+    'aarch64-unknown-linux-gnu': '219f9af891c14b84c54e9cb59bdd56e4bb583efaba293ff3059095604807e546',
+    'armv7-unknown-linux-gnueabihf': '48975914dc5993894d34ee746ab5e2ec7b4f26e36e74abc5f5866160c8939507',
 }
 
 
@@ -36,6 +51,9 @@ class UnableToUpdate(GenericError):
 
 class UnableToStartSidecar(GenericError):
     pass
+
+class ChecksumMismatch(UnableToInstall):
+    """A downloaded artifact is not the pinned one. Never worked around by another install method."""
 
 class GenericSatelliteSys:
     def check_installed(self) -> bool:
@@ -375,6 +393,110 @@ class ArgusPolymarketDB(GenericSatelliteSys):
             self.install()
 
 
+class ArgusCryptoStack(GenericSatelliteSys):
+    """
+    The Argus Crypto Stack shared library. Unlike the other satellites it is not a process: dispatchers load
+    it with `ctypes` (see `argus.perpetuals.shared.acs`), so there is nothing to start or stop.
+
+    A shared library cannot be asked for its `--version`, so the pin is enforced by the install location:
+    each release lives in its own `sidecars/ACS/<tag>/` directory, and bumping the pinned URL makes
+    `check_installed` false until the new release has been downloaded.
+    """
+
+    def __init__(self):
+        self.addr = _addrs_and_hashes['ACS']
+        self.version = self.addr.split('/')[-1]
+        self.extension = 'dylib' if platform.system() == 'Darwin' else 'so'
+        self.install_path = os.path.join(
+            get_sidecar_path(), 'ACS', self.version, f'libargus_crypto_stack.{self.extension}'
+        )
+
+    def install(self):
+        """
+        Download the pinned release for this platform, verify its checksum and install it. Falls back to
+        building the same tag from source when there is no asset for this platform or it cannot be
+        downloaded or loaded. A checksum mismatch raises instead of falling back.
+        :raises UnableToInstall: If installation fails.
+        """
+        triple = self.target_triple()
+        expected = _acs_sha256.get(triple)
+        if expected is None:
+            print(f"No prebuilt ACS for {triple}, installing from source...")
+            self.install_from_source()
+            return
+
+        try:
+            with Container():
+                url = f"{self.addr}/{triple}_argus-crypto-stack.{self.extension}"
+                print("Downloading ACS from:", url)
+                downloaded = os.path.abspath(f"acs.{self.extension}")
+                networking.Session().downloadFile(
+                    url,
+                    downloaded,
+                    lambda x: print("\rDownloading ACS: {:.2f}%".format(x * 100), end="\r")
+                )
+                with open(downloaded, 'rb') as f:
+                    actual = hashlib.sha256(f.read()).hexdigest()
+                if actual != expected:
+                    raise ChecksumMismatch(f"ACS checksum mismatch for {url}: expected {expected}, got {actual}")
+                print("\nChecksum verified")
+                self._load_check_and_place(downloaded)
+        except ChecksumMismatch:
+            raise
+        except Exception as e:
+            print("The following error occurred while installing ACS:", e)
+            traceback.print_exc()
+            self.install_from_source()
+
+    def install_from_source(self):
+        """Build the pinned tag with cargo and install the result."""
+        with Container():
+            print(f'Installing ACS {self.version} from source... This may take a while.')
+            subprocess.check_call(['git', 'clone', '--depth', '1', '--branch', self.version,
+                                   'https://github.com/The-Sal/argus-crypto-stack'])
+            os.chdir('argus-crypto-stack')
+            subprocess.check_call(['cargo', 'build', '--release'])
+            self._load_check_and_place(os.path.abspath(f'target/release/libargus_crypto_stack.{self.extension}'))
+
+    def _load_check_and_place(self, library: str):
+        """
+        Make sure `library` loads (in a throwaway interpreter) and exports the signer, then move it into place
+        atomically. Never overwrite the installed file in place: a running dispatcher has it mapped.
+        """
+        check = 'import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); lib.HlSignAction; lib.SignCreateOrder'
+        try:
+            subprocess.check_call([sys.executable, '-c', check, library])
+        except subprocess.CalledProcessError as e:
+            raise UnableToInstall(f"ACS library cannot be loaded: {e}")
+        os.makedirs(os.path.dirname(self.install_path), exist_ok=True)
+        staging = f"{self.install_path}.{os.getpid()}.tmp"
+        shutil.copyfile(library, staging)
+        os.replace(staging, self.install_path)
+        print("Installed ACS", self.version, "to", self.install_path)
+
+    def check_installed(self) -> bool:
+        return os.path.exists(self.install_path)
+
+    def ensure(self):
+        """Install the pinned release if it is not already there. Dispatchers call this on startup."""
+        if not self.check_installed():
+            logging.info('Installing Argus Crypto Stack %s...', self.version)
+            self.install()
+
+    def update(self):
+        self.install()
+
+    def start_sidecar(self):
+        print("ACS is a library, there is no process to start.")
+
+    def stop_sidecar(self):
+        print("ACS is a library, there is no process to stop.")
+
+    def is_running(self):
+        """There is no process; "running" means the pinned library is installed."""
+        return self.check_installed()
+
+
 def cli():
     """
     Command line interface for managing satellite systems.
@@ -382,7 +504,7 @@ def cli():
     import argparse
 
     parser = argparse.ArgumentParser(description="Manage Argus Satellite Systems")
-    parser.add_argument("system", choices=["WpDaemon", "APDB"], help="Satellite system to manage")
+    parser.add_argument("system", choices=["WpDaemon", "APDB", "ACS"], help="Satellite system to manage")
     parser.add_argument("action", choices=["install", "update", "start", "stop", "status"], help="Action to perform")
 
     args = parser.parse_args()
@@ -391,6 +513,8 @@ def cli():
         system = WpDaemon()
     elif args.system == "APDB":
         system = ArgusPolymarketDB()
+    elif args.system == "ACS":
+        system = ArgusCryptoStack()
     else:
         raise ValueError("Unknown system: {}".format(args.system))
 

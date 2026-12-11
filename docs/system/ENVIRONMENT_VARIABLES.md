@@ -189,7 +189,7 @@ This document lists all environment variables used throughout the Argus project 
 - **Purpose**: Maximum number of seen correlation IDs to track for duplicate detection
 - **Default**: `100000`
 - **Required**: No
-- **Used in**: `_argus_utils.py` (`CorrelationIDChecker`)
+- **Used in**: `_argus_utils.py` (`CorrelationIDChecker`), shared by the trading dispatchers and ProductionUtils
 - **Behavior**: Limits the size of the correlation ID tracking set to prevent memory growth
 
 ### `MAX_CORRELATION_ID_LENGTH`
@@ -197,7 +197,7 @@ This document lists all environment variables used throughout the Argus project 
 - **Default**: `40`
 - **Required**: No
 - **Used in**: `_argus_utils.py` (`CorrelationIDChecker`)
-- **Behavior**: Truncates correlation IDs to this length before storage
+- **Behavior**: Requests with a longer correlation ID are rejected (`CorrelationIDLengthTooLongError`; ProductionUtils answers `INTERNAL_ERROR`)
 
 ### `POLYMARKET_DISPATCHER_LOG_FILE`
 - **Purpose**: File path for the Polymarket dispatcher log file
@@ -318,7 +318,7 @@ This document lists all environment variables used throughout the Argus project 
 - **Purpose**: The API key private key used to sign leverage updates, orders and cancels
 - **Required**: No (trading actions answer with `AccountNotConfiguredError` without it; everything else works)
 - **Used in**: `perpetuals/lighter/__init__.py`, `tests/lighter_token_refresh_probe.py`
-- **Behavior**: Handed to the vendored native signer via `ctypes` (`CreateClient`); signing is entirely local. This is not the L1 wallet key. A `0x` prefix is accepted and stripped. Never logged.
+- **Behavior**: Handed to the Argus Crypto Stack signer via `ctypes` (`CreateClient`); signing is entirely local. This is not the L1 wallet key. A `0x` prefix is accepted and stripped. Never logged.
 
 ### `LIGHTER_BLOCK_ORDER_EXECUTION`
 - **Purpose**: Kill switch: refuse order placement and leverage changes
@@ -579,7 +579,7 @@ resolve_symbol("BTCUSD")  # <1ms cached
 - **Behavior**: When set to `true`, suppresses automatic disabling of cache when warnings are triggered. This is intended for production deployments where cache should remain enabled despite warnings.
 
 ### `ARGUS_LOGS_DIR`
-- **Purpose**: Directory where perpetuals dispatchers write their persistent event/error logs (`DispatcherLogs`)
+- **Purpose**: Directory where perpetuals dispatchers and [ProductionUtils](PRODUCTION.md#logging) write their persistent event/error logs (`DispatcherLogs`)
 - **Default**: `~/.argus/dispatcher_logs/<DispatcherClassName>/` (one folder per dispatcher, so each can roll independently)
 - **Required**: No
 - **Used in**: `perpetuals/shared/__init__.py`
@@ -595,7 +595,7 @@ resolve_symbol("BTCUSD")  # <1ms cached
 
 ### `PYTHON_GIL`
 - **Purpose**: Standard CPython switch for the GIL on free-threaded builds
-- **Default**: Unset; `runtime.py` re-executes the process with `PYTHON_GIL=0` (after a 3s countdown) on free-threading-capable interpreters
+- **Default**: Unset; `runtime.py` re-executes the process with `PYTHON_GIL=0` (after a 1s countdown) on free-threading-capable interpreters
 - **Required**: No
 - **Used in**: `runtime.py`
 - **Behavior**: The code is tested with the GIL disabled; the C extension `ckzg` would otherwise re-enable it on import. Set it explicitly (`0`/`1`) to skip the re-exec
@@ -632,3 +632,30 @@ Argus supports **just-in-time encrypted environment loading** through [SDist](ht
 - Decryption requires **macOS with a Secure Enclave** (Darwin). On other platforms, or if `sdist` is not installed, the loader prints a warning and falls back to loading a plaintext `.env` (which must be present in that case)
 - Encrypt an existing `.env` with `sdist -c -p n -f encrypt-se -a .env .env.enc.se ?`, then delete the plaintext. The `.run/Encrypt Env.run.xml` and `.run/Decrypt Env.run.xml` IDE run configurations wrap these commands
 - `ib/set_auth.py` refuses to run while the loader is active (`UnavailableInSecurityContext`) because it would persist the IBKR cookie into a plaintext `.env`. In contrast, `alramz/set_auth.py` supports the loader: it reads `ALRAMZ_USERNAME`/`ALRAMZ_PASSWORD` from it and writes the minted `ALRAMZ_SOCKET_SESSION` back into `.env.enc.se` (never leaving a plaintext `.env` behind)
+
+## ProductionUtils
+
+The remote management server (version / update / restart) that can run alongside any dispatcher. Key generation, the wire
+protocol and security notes are in [PRODUCTION.md](PRODUCTION.md).
+
+### `PROD_HOST_MAPPING_<DISPATCHER_ID>`
+- **Purpose**: Address the ProductionUtils server binds to for one dispatcher id
+- **Default**: none; ProductionUtils stays disabled unless both this and the port are set
+- **Required**: Only to use ProductionUtils
+- **Used in**: `argus/production/__init__.py`, `tests/production_cli.py` (default for `--host`)
+- **Example**: `PROD_HOST_MAPPING_ib.core=127.0.0.1`
+- **Behavior**: `127.0.0.1` is recommended; reach it remotely over SSH or WireGuard
+
+### `PROD_PORT_MAPPING_<DISPATCHER_ID>`
+- **Purpose**: Port the ProductionUtils server listens on for one dispatcher id
+- **Default**: none; ProductionUtils stays disabled unless both this and the host are set
+- **Required**: Only to use ProductionUtils
+- **Used in**: `argus/production/__init__.py`, `tests/production_cli.py` (default for `--port`)
+- **Example**: `PROD_PORT_MAPPING_ib.core=9990`
+- **Behavior**: Use a different port for each dispatcher on the same machine
+
+Both variables:
+- `<DISPATCHER_ID>` is the `runtime.py` target (`ib.core`, `ib.forecast`, `polymarket`, `capital.com`, `binance`, `hyperliquid`, `lighter`, `tradingview`, `alramz`)
+- Names are case-insensitive (`PROD_PORT_MAPPING_HYPERLIQUID` works for `hyperliquid`)
+- Dotted ids work in `.env`, but most shells cannot `export` them. `tests/production_cli.py` reads only the process environment, not `.env`, so pass `--port` to it
+- The server starts automatically with `runtime.py`. It stays disabled (the dispatcher still runs) when the Secure Enclave `.env` loader is active, or if the port is invalid or taken

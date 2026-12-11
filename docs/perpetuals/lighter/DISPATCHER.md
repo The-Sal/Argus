@@ -422,9 +422,10 @@ sent.
 
 ### Signing (handled by the dispatcher)
 
-Nothing is EIP-712-signed in Python. The action is signed by a **vendored native signer** (Apache-2.0 shared
-library loaded via `ctypes`, `argus/perpetuals/lighter/_signer.py`), which returns the transaction type plus a
-JSON `tx_info` body. That body is POSTed as a form field:
+Nothing is signed in Python. The action is signed by the **Argus Crypto Stack** (ACS, a Rust shared library
+loaded via `ctypes`, bound in `argus/perpetuals/lighter/_signer.py`), which returns the transaction type plus a
+JSON `tx_info` body. The dispatcher installs the pinned release on startup if it is missing
+(`python3 -m argus.satellite_sys ACS install` does it by hand). That body is POSTed as a form field:
 
 ```
 POST <base>/api/v1/sendTx       form: tx_type=<int>, tx_info=<json string>
