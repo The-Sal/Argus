@@ -85,7 +85,6 @@ prod> update
 prod> restart
 ```
 
-To connect from another machine, see [Using a key from another machine](#using-a-key-from-another-machine).
 
 ## Keys
 
