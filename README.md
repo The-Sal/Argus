@@ -220,6 +220,9 @@ Argus consists of several specialized modules, each providing access to differen
   - `APDB` - Argus Polymarket Database, a hard dependency of the Polymarket dispatcher
   - `ACS` - [Argus Crypto Stack](https://github.com/The-Sal/argus-crypto-stack), the Rust library that signs Hyperliquid and Lighter actions. A version- and checksum-pinned download, not a process (`start`/`stop` do nothing, `status` reports whether it is installed)
   - Managed with `python3 -m argus.satellite_sys <system> <install|update|start|stop|status>`
+- **[ProductionUtils](docs/system/PRODUCTION.md)** - Remote management of a running dispatcher (version, update, restart, etc...)
+  - AES-256-GCM encrypted, key-authenticated; off unless `PROD_HOST_MAPPING_<id>` and `PROD_PORT_MAPPING_<id>` are set
+  - Client: `tests/production_cli.py`
 - **[Environment Variables & Secure Env](docs/system/ENVIRONMENT_VARIABLES.md)** - Configuration toggles and `SecureEnvLoader`
   - `.env.enc.se` is decrypted just-in-time via [SDist](https://github.com/the-sal/SDist) (macOS only) and the macOS Secure Enclave (see [Encrypted `.env`](#encrypted-env-macos-secure-enclave))
 - **[System Docs](docs/system/)** - [Thread model](docs/system/threadmodel.md), Polymarket protocol/sharding/REST protections, [FXC migration](docs/system/FXC_EVENTTRADER_MIGRATION.md), [Raspberry Pi Zero install](docs/system/zero.md)
@@ -234,6 +237,7 @@ All CLIs are run from the repository root with `uv run` (or `python3`).
 | **cache** | `-m argus.cache_utils` | Interactive inspector for the shared caches: inspect, check state, restore from backup, delete a domain, generate a transparent cache, toggle capital/polymarket cache file |
 | **satellite** | `-m argus.satellite_sys <system> <action>` | Manage sidecars. Systems: `WpDaemon`, `APDB`, `ACS`. Actions: `install`, `update`, `start`, `stop`, `status` |
 | **wireproxy** | `-m argus.wireproxy [flags]` | Manage WireGuard configs and the WireProxy server (interactive with no flags) |
+| **production** | `tests/production_cli.py --dispatcher-id <id> --key-name <name> --port <port>` | Manage a running dispatcher remotely (see [PRODUCTION.md](docs/system/PRODUCTION.md)) |
 
 ```bash
 uv run python3 -m argus.cache_utils                     # cache inspector
